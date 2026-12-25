@@ -105,7 +105,7 @@ function bootstrap(sqlite: Database.Database) {
  * schema or migrations; seed data is hashed in, so editing seed.ts alone
  * also re-runs the (idempotent) bootstrap on existing databases.
  */
-const SCHEMA_REV = 3;
+const SCHEMA_REV = 4;
 const BOOTSTRAP_VERSION =
   parseInt(
     crypto
@@ -242,6 +242,15 @@ function migrate(sqlite: Database.Database) {
     );
     for (const pattern of AUTO_IGNORE_PATTERNS) mark.run(pattern);
   }
+
+  // Statement list (count and total straight from the index) and the cascade
+  // when a statement or user is deleted; changing a merchant's category.
+  sqlite.exec(`
+    CREATE INDEX IF NOT EXISTS idx_transactions_statement
+      ON transactions(statement_id, amount_cents, ignored);
+    CREATE INDEX IF NOT EXISTS idx_transactions_user_merchant
+      ON transactions(user_id, merchant_norm);
+  `);
 
   // Lockout escape hatch for a self-hosted box: RESET_2FA_USER=<username>
   // clears that user's second factors on start (then remove the variable).

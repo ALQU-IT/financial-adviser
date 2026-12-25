@@ -227,14 +227,21 @@ export function UploadWizard({
   function submit() {
     setError(null);
     startTransition(async () => {
-      const res = await importTransactions({
-        provider,
-        filename,
-        rows: normalized.rows,
-        saveMapping: provider.trim()
-          ? { dateCol, merchantCol, amountCol, dateFormat, expensesArePositive, decimalSep }
-          : undefined,
-      });
+      let res;
+      try {
+        res = await importTransactions({
+          provider,
+          filename,
+          rows: normalized.rows,
+          saveMapping: provider.trim()
+            ? { dateCol, merchantCol, amountCol, dateFormat, expensesArePositive, decimalSep }
+            : undefined,
+        });
+      } catch {
+        // Connection lost, or a request over the server's size limit.
+        setError("The import did not go through. Try again, or split the file into smaller parts.");
+        return;
+      }
       if (!res.ok) {
         setError(res.error);
         return;

@@ -63,6 +63,8 @@ const nextConfig: NextConfig = {
   // The app never uses next/image; turning the optimizer off removes the
   // public /_next/image endpoint (and its image-decoding library) entirely.
   images: { unoptimized: true },
+  // The default 1 MB is less than a full import (10,000 rows) needs.
+  experimental: { serverActions: { bodySizeLimit: "4mb" } },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

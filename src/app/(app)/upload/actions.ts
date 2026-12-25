@@ -39,7 +39,35 @@ const MAX_ROWS = 10000;
  * built-in rules.
  */
 const MAX_MATCH_WORK = 25_000_000;
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE = /^(19|20)\d{2}-\d{2}-\d{2}$/;
+/**
+ * A billion in cents. Anything above is not an amount but, say, a card
+ * number from the wrong column — and enough of those overflow SQLite's
+ * 64-bit SUM(), which would break every page that shows a total.
+ */
+const MAX_CENTS = 100_000_000_000;
+
+function isRealDate(iso: unknown): boolean {
+  if (typeof iso !== "string" || !ISO_DATE.test(iso)) return false;
+  const d = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
+}
+
+/** Keep only the known, well-formed fields of a mapping to remember. */
+function cleanMapping(m: ImportPayload["saveMapping"]): string | null {
+  if (!m || typeof m !== "object") return null;
+  const cols = [m.dateCol, m.merchantCol, m.amountCol];
+  if (!cols.every((c) => Number.isInteger(c) && c >= 0 && c < 1000)) return null;
+  if (!["DMY", "MDY", "YMD"].includes(m.dateFormat)) return null;
+  return JSON.stringify({
+    dateCol: m.dateCol,
+    merchantCol: m.merchantCol,
+    amountCol: m.amountCol,
+    dateFormat: m.dateFormat,
+    expensesArePositive: !!m.expensesArePositive,
+    decimalSep: m.decimalSep === "," || m.decimalSep === "." ? m.decimalSep : undefined,
+  });
+}
 
 export async function importTransactions(payload: ImportPayload): Promise<
   | {
@@ -53,7 +81,8 @@ export async function importTransactions(payload: ImportPayload): Promise<
 > {
   const user = await requireUser();
 
-  const provider = String(payload.provider ?? "").trim() || "Unknown provider";
+  const provider =
+    String(payload.provider ?? "").trim().slice(0, 100) || "Unknown provider";
   const filename = String(payload.filename ?? "").trim() || "statement.csv";
   const rows = Array.isArray(payload.rows) ? payload.rows : [];
   if (rows.length === 0) return { ok: false, error: "No valid rows to import." };
@@ -62,12 +91,18 @@ export async function importTransactions(payload: ImportPayload): Promise<
 
   for (const row of rows) {
     if (
-      !ISO_DATE.test(String(row.date)) ||
+      !row ||
+      !isRealDate(row.date) ||
       typeof row.merchant !== "string" ||
       !Number.isInteger(row.amountCents)
     ) {
       return { ok: false, error: "Import contains malformed rows." };
     }
+    if (Math.abs(row.amountCents) > MAX_CENTS)
+      return {
+        ok: false,
+        error: "Some amounts are impossibly large. Check that the right column is selected as the amount.",
+      };
   }
 
   const rules = loadRules(user.id);
@@ -78,25 +113,19 @@ export async function importTransactions(payload: ImportPayload): Promise<
     };
   const ignoreRules = loadIgnoreRules(user.id);
   let categorized = 0;
-
-  const statementRes = db
-    .insert(schema.statements)
-    .values({
-      userId: user.id,
-      provider,
-      filename: filename.slice(0, 200),
-      uploadedAt: new Date(),
-    })
-    .run();
-  const statementId = Number(statementRes.lastInsertRowid);
+  // Statements repeat the same merchants; match each one only once.
+  const categoryOf = new Map<string, number | null>();
 
   const values = rows.map((row) => {
     const merchant = row.merchant.trim().slice(0, 300) || "(no description)";
     const merchantNorm = normalizeMerchant(merchant);
-    const categoryId = categorize(merchantNorm, rules);
+    let categoryId = categoryOf.get(merchantNorm);
+    if (categoryId === undefined) {
+      categoryId = categorize(merchantNorm, rules);
+      categoryOf.set(merchantNorm, categoryId);
+    }
     if (categoryId != null) categorized++;
     return {
-      statementId,
       userId: user.id,
       date: row.date,
       merchant,
@@ -108,39 +137,53 @@ export async function importTransactions(payload: ImportPayload): Promise<
   });
   const duplicates = countDuplicates(user.id, values);
 
-  // Chunked inserts to stay under SQLite's bound-parameter limit.
-  for (let i = 0; i < values.length; i += 200) {
-    db.insert(schema.transactions).values(values.slice(i, i + 200)).run();
-  }
+  const mappingJson = cleanMapping(payload.saveMapping);
 
-  if (payload.saveMapping) {
-    const existing = db
-      .select({ id: schema.providerMappings.id })
-      .from(schema.providerMappings)
-      .where(
-        and(
-          eq(schema.providerMappings.userId, user.id),
-          eq(schema.providerMappings.name, provider)
-        )
-      )
-      .all()[0];
-    const mappingJson = JSON.stringify(payload.saveMapping);
-    if (existing) {
-      db.update(schema.providerMappings)
-        .set({ mapping: mappingJson })
-        .where(eq(schema.providerMappings.id, existing.id))
-        .run();
-    } else {
-      db.insert(schema.providerMappings)
-        .values({
-          userId: user.id,
-          name: provider,
-          mapping: mappingJson,
-          createdAt: new Date(),
-        })
+  // One transaction: a failure leaves no half-imported statement behind, and
+  // the disk is synced once instead of once per chunk.
+  const statementId = db.transaction(() => {
+    const statementRes = db
+      .insert(schema.statements)
+      .values({
+        userId: user.id,
+        provider,
+        filename: filename.slice(0, 200),
+        uploadedAt: new Date(),
+      })
+      .run();
+    const id = Number(statementRes.lastInsertRowid);
+
+    // Chunked inserts to stay under SQLite's bound-parameter limit.
+    for (let i = 0; i < values.length; i += 200) {
+      db.insert(schema.transactions)
+        .values(values.slice(i, i + 200).map((v) => ({ ...v, statementId: id })))
         .run();
     }
-  }
+
+    if (mappingJson) {
+      const res = db
+        .update(schema.providerMappings)
+        .set({ mapping: mappingJson })
+        .where(
+          and(
+            eq(schema.providerMappings.userId, user.id),
+            eq(schema.providerMappings.name, provider)
+          )
+        )
+        .run();
+      if (res.changes === 0) {
+        db.insert(schema.providerMappings)
+          .values({
+            userId: user.id,
+            name: provider,
+            mapping: mappingJson,
+            createdAt: new Date(),
+          })
+          .run();
+      }
+    }
+    return id;
+  });
 
   revalidatePath("/");
   revalidatePath("/transactions");

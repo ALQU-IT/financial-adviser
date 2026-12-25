@@ -3,11 +3,21 @@ import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { eq, lt } from "drizzle-orm";
+import { and, eq, lt, ne } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 
 export const SESSION_COOKIE = "fa_session";
 const SESSION_DAYS = 30;
+
+/** bcrypt only looks at the first 72 bytes; refuse what it would ignore. */
+export function passwordProblem(password: string): string | null {
+  if (password.length < 8) return "Password must be at least 8 characters.";
+  if (Buffer.byteLength(password) > 72)
+    return "Password is too long (max 72 bytes).";
+  return null;
+}
+
+export const MAX_USERNAME = 64;
 
 export async function hashPassword(password: string) {
   return bcrypt.hash(password, 12);
@@ -54,6 +64,22 @@ export async function destroySession() {
       .run();
     cookieStore.delete(SESSION_COOKIE);
   }
+}
+
+/**
+ * Sign the user out everywhere else. Called when a second factor is added:
+ * sessions opened with the password alone must not outlive that change.
+ */
+export async function revokeOtherSessions(userId: number) {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value ?? "";
+  db.delete(schema.sessions)
+    .where(
+      and(
+        eq(schema.sessions.userId, userId),
+        ne(schema.sessions.token, tokenHash(token))
+      )
+    )
+    .run();
 }
 
 export type SessionUser = {

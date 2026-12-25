@@ -3,7 +3,7 @@
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db, schema } from "@/lib/db";
-import { hashPassword, requireUser } from "@/lib/auth";
+import { hashPassword, MAX_USERNAME, passwordProblem, requireUser } from "@/lib/auth";
 import { resetTwoFactor } from "@/lib/twofactor";
 
 export async function createUser(
@@ -16,8 +16,10 @@ export async function createUser(
   const password = String(formData.get("password") ?? "");
   if (!username || username.length < 3)
     return { error: "Username must be at least 3 characters." };
-  if (password.length < 8)
-    return { error: "Password must be at least 8 characters." };
+  if (username.length > MAX_USERNAME)
+    return { error: `Username must be at most ${MAX_USERNAME} characters.` };
+  const problem = passwordProblem(password);
+  if (problem) return { error: problem };
 
   const exists = db
     .select({ id: schema.users.id })
@@ -26,14 +28,18 @@ export async function createUser(
     .all()[0];
   if (exists) return { error: "This username is taken." };
 
-  db.insert(schema.users)
+  const res = db
+    .insert(schema.users)
     .values({
       username,
       passwordHash: await hashPassword(password),
       role: "user",
       createdAt: new Date(),
     })
+    .onConflictDoNothing()
     .run();
+  // Double submit: the name was taken while the password was being hashed.
+  if (res.changes === 0) return { error: "This username is taken." };
   revalidatePath("/users");
 }
 

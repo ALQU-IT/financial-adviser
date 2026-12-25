@@ -150,9 +150,11 @@ with your password, then remove the variable and restart again.
   Permissions-Policy that allows only WebAuthn, and same-origin COOP/CORP.
   `X-Powered-By` is off. HSTS is deliberately not sent: browsers apply it to
   the whole hostname, which would force HTTPS on other apps on the same NAS.
-- **Sign-in limits:** 10 wrong passwords from one address, or 10 wrong
-  2FA codes for one account, block further attempts for 15 minutes. Password
-  checks run at most two at a time.
+- **Sign-in limits:** 10 wrong passwords from one address, 30 for one
+  username (from anywhere), or 10 wrong 2FA codes for one account block
+  further attempts for 15 minutes. Password checks run at most two at a time.
+- **Sessions:** adding an authenticator app or security key signs you out on
+  all other devices.
 - **Data at rest:** the database folder is `700` and its files `600`, and
   session tokens are stored only as hashes. Keep snapshots and replicas of
   the dataset as private as the live data: they still contain password

@@ -43,48 +43,51 @@ export async function setCategory(
     if (!category) return { ok: false };
   }
 
-  // Replace any existing user rule for this merchant.
-  db.delete(schema.rules)
-    .where(
-      and(
-        eq(schema.rules.userId, user.id),
-        eq(schema.rules.pattern, tx.merchantNorm)
+  // One transaction: all or nothing, and one disk sync instead of four.
+  db.transaction(() => {
+    // Replace any existing user rule for this merchant.
+    db.delete(schema.rules)
+      .where(
+        and(
+          eq(schema.rules.userId, user.id),
+          eq(schema.rules.pattern, tx.merchantNorm)
+        )
       )
-    )
-    .run();
-  // Rules are matched against every imported row, so their number is capped
-  // to keep imports fast. At the cap the transactions still change; only no
-  // new rule is remembered for future imports.
-  const ruleCount =
-    db
-      .select({ c: sql<number>`count(*)` })
-      .from(schema.rules)
-      .where(eq(schema.rules.userId, user.id))
-      .all()[0]?.c ?? 0;
-  if (categoryId != null && ruleCount < MAX_USER_RULES) {
-    db.insert(schema.rules)
-      .values({
-        pattern: tx.merchantNorm,
-        categoryId,
-        source: "user",
-        userId: user.id,
-      })
       .run();
-  }
+    // Rules are matched against every imported row, so their number is capped
+    // to keep imports fast. At the cap the transactions still change; only no
+    // new rule is remembered for future imports.
+    const ruleCount =
+      db
+        .select({ c: sql<number>`count(*)` })
+        .from(schema.rules)
+        .where(eq(schema.rules.userId, user.id))
+        .all()[0]?.c ?? 0;
+    if (categoryId != null && ruleCount < MAX_USER_RULES) {
+      db.insert(schema.rules)
+        .values({
+          pattern: tx.merchantNorm,
+          categoryId,
+          source: "user",
+          userId: user.id,
+        })
+        .run();
+    }
 
-  // Picking a category on an ignored merchant means "count it" again.
-  if (tx.ignored) saveIgnoreChoice(user.id, tx.merchantNorm, false);
+    // Picking a category on an ignored merchant means "count it" again.
+    if (tx.ignored) saveIgnoreChoice(user.id, tx.merchantNorm, false);
 
-  // This row and every other one of the merchant, whatever their category.
-  db.update(schema.transactions)
-    .set({ categoryId, ignored: false })
-    .where(
-      and(
-        eq(schema.transactions.userId, user.id),
-        eq(schema.transactions.merchantNorm, tx.merchantNorm)
+    // This row and every other one of the merchant, whatever their category.
+    db.update(schema.transactions)
+      .set({ categoryId, ignored: false })
+      .where(
+        and(
+          eq(schema.transactions.userId, user.id),
+          eq(schema.transactions.merchantNorm, tx.merchantNorm)
+        )
       )
-    )
-    .run();
+      .run();
+  });
 
   revalidatePath("/");
   revalidatePath("/transactions");
@@ -126,16 +129,18 @@ export async function setIgnored(
     .all()[0];
   if (!tx) return { ok: false };
 
-  saveIgnoreChoice(user.id, tx.merchantNorm, !!ignored);
-  db.update(schema.transactions)
-    .set({ ignored: !!ignored })
-    .where(
-      and(
-        eq(schema.transactions.userId, user.id),
-        eq(schema.transactions.merchantNorm, tx.merchantNorm)
+  db.transaction(() => {
+    saveIgnoreChoice(user.id, tx.merchantNorm, !!ignored);
+    db.update(schema.transactions)
+      .set({ ignored: !!ignored })
+      .where(
+        and(
+          eq(schema.transactions.userId, user.id),
+          eq(schema.transactions.merchantNorm, tx.merchantNorm)
+        )
       )
-    )
-    .run();
+      .run();
+  });
 
   revalidatePath("/");
   revalidatePath("/transactions");

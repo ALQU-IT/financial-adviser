@@ -10,7 +10,16 @@ export default async function UsersPage() {
   const user = await requireUser();
   if (user.role !== "admin") redirect("/");
 
-  const users = db.select().from(schema.users).orderBy(schema.users.id).all();
+  const users = db
+    .select({
+      id: schema.users.id,
+      username: schema.users.username,
+      role: schema.users.role,
+    })
+    .from(schema.users)
+    .orderBy(schema.users.id)
+    .all()
+    .map((u) => ({ ...u, twoFactor: hasSecondFactor(u.id) }));
 
   return (
     <div className="max-w-2xl space-y-6">
@@ -39,10 +48,10 @@ export default async function UsersPage() {
                     </p>
                     <p className="text-xs text-secondary">
                       <span className="capitalize">{u.role}</span>
-                      {hasSecondFactor(u.id) && " · 2FA on"}
+                      {u.twoFactor && " · 2FA on"}
                     </p>
                   </div>
-                  {u.id !== user.id && hasSecondFactor(u.id) && (
+                  {u.id !== user.id && u.twoFactor && (
                     <form action={resetUserTwoFactor} className="ml-auto">
                       <input type="hidden" name="id" value={u.id} />
                       <button
@@ -55,7 +64,7 @@ export default async function UsersPage() {
                     </form>
                   )}
                   {u.id !== user.id && (
-                    <form action={deleteUser} className={hasSecondFactor(u.id) ? "" : "ml-auto"}>
+                    <form action={deleteUser} className={u.twoFactor ? "" : "ml-auto"}>
                       <input type="hidden" name="id" value={u.id} />
                       <button
                         type="submit"

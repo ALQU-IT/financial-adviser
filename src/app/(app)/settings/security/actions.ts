@@ -11,7 +11,7 @@ import {
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { db, schema } from "@/lib/db";
-import { requireUser, verifyPassword } from "@/lib/auth";
+import { requireUser, revokeOtherSessions, verifyPassword } from "@/lib/auth";
 import {
   b64url,
   checkTotp,
@@ -26,8 +26,7 @@ import {
   twoFactorStatus,
   userCredentials,
 } from "@/lib/twofactor";
-
-import { loginFailuresByClient, withHashSlot } from "@/lib/throttle";
+import { confirmFailuresByUser, withHashSlot } from "@/lib/throttle";
 
 type Result = { ok: true; recoveryCodes?: string[] } | { ok: false; error: string };
 
@@ -37,16 +36,16 @@ type Result = { ok: true; recoveryCodes?: string[] } | { ok: false; error: strin
  * link their own key or authenticator and lock the owner out.
  */
 async function confirmPassword(userId: number, password: string): Promise<boolean> {
-  const key = `confirm:${userId}`;
-  if (loginFailuresByClient.blocked(key)) return false;
+  const key = String(userId);
+  if (confirmFailuresByUser.blocked(key)) return false;
+  confirmFailuresByUser.fail(key); // cleared below when it was right
   const row = db
     .select({ hash: schema.users.passwordHash })
     .from(schema.users)
     .where(eq(schema.users.id, userId))
     .all()[0];
   const ok = !!row && (await withHashSlot(() => verifyPassword(password, row.hash))) === true;
-  if (ok) loginFailuresByClient.reset(key);
-  else loginFailuresByClient.fail(key);
+  if (ok) confirmFailuresByUser.reset(key);
   return ok;
 }
 
@@ -102,6 +101,7 @@ export async function confirmTotp(code: string): Promise<Result> {
     .set({ totpEnabled: true, totpLastStep: step })
     .where(eq(schema.users.id, user.id))
     .run();
+  await revokeOtherSessions(user.id);
   const recoveryCodes = codesIfFirstFactor(user.id);
   done();
   return { ok: true, recoveryCodes };
@@ -195,6 +195,7 @@ export async function finishKeyRegistration(
     .run();
   if (inserted.changes === 0)
     return { ok: false, error: "This security key is already registered." };
+  await revokeOtherSessions(user.id);
   const recoveryCodes = codesIfFirstFactor(user.id);
   done();
   return { ok: true, recoveryCodes };
